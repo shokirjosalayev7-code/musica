@@ -212,13 +212,16 @@ def _yt_dlp_search_opts() -> dict:
     return {
         "quiet": True,
         "no_warnings": True,
-        "extract_flat": "in_playlist",
         "skip_download": True,
-        "ignoreerrors": True,
+        "ignoreerrors": False,  # Xatolarni aniq ko'rish uchun
         "no_color": True,
         "geo_bypass": True,
-        "source_address": "0.0.0.0",
-        "socket_timeout": 30,
+        "nocheckcertificate": True,
+        "socket_timeout": 20,
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
     }
 
 
@@ -271,43 +274,58 @@ def _yt_dlp_download_opts(output_path: str) -> dict:
 
 def _sync_search(query: str, count: int) -> list[dict]:
     """
-    YouTube qidirish  (synchronous — executor ichida chaqiriladi).
+    YouTube qidirish (synchronous — executor ichida chaqiriladi).
     Natija: [{"id", "title", "duration", "channel", "view_count", "thumbnail", "url"}, ...]
     """
+    search_str = f"ytsearch{count * 2}:{query}"
+    logger.debug(f"🔍 YouTube qidiruv boshlandi: {search_str}")
+    
     with yt_dlp.YoutubeDL(_yt_dlp_search_opts()) as ydl:
-        data = ydl.extract_info(f"ytsearch{count * 3}:{query}", download=False) or {}
-        entries = data.get("entries") or []
+        try:
+            data = ydl.extract_info(search_str, download=False)
+            if not data:
+                logger.warning("⚠️ YouTube'dan hech qanday ma'lumot qaytmadi.")
+                return []
+            
+            entries = data.get("entries") or []
+            logger.info(f"🔎 Topilgan jami natijalar: {len(entries)}")
 
-        results: list[dict] = []
-        seen_ids: set[str] = set()
+            results: list[dict] = []
+            seen_ids: set[str] = set()
 
-        for entry in entries:
-            if not entry or not entry.get("id"):
-                continue
-            vid = entry["id"]
-            if vid in seen_ids:
-                continue
-            seen_ids.add(vid)
+            for entry in entries:
+                if not entry:
+                    continue
+                
+                # ID olish (har xil formatlarda bo'lishi mumkin)
+                vid = entry.get("id") or entry.get("video_id")
+                if not vid or vid in seen_ids:
+                    continue
+                
+                seen_ids.add(vid)
+                duration = int(entry.get("duration") or 0)
 
-            duration = entry.get("duration") or 0
+                # podcast/mix emasligini tekshirish (ixtiyoriy)
+                if duration > 1500: # 25 daqiqa
+                    continue
 
-            # 20 daqiqadan uzun videolarni o'tkazish (podcast/mix emas)
-            if duration > 1200:
-                continue
+                results.append({
+                    "id": vid,
+                    "title": entry.get("title") or entry.get("display_id") or "Nomsiz",
+                    "duration": duration,
+                    "channel": entry.get("channel") or entry.get("uploader") or entry.get("uploader_id") or "—",
+                    "view_count": entry.get("view_count") or 0,
+                    "thumbnail": entry.get("thumbnail") or (entry.get("thumbnails")[-1].get("url") if entry.get("thumbnails") else ""),
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                })
+                
+                if len(results) >= count:
+                    break
 
-            results.append({
-                "id": vid,
-                "title": entry.get("title", "Nomsiz"),
-                "duration": duration,
-                "channel": entry.get("channel") or entry.get("uploader") or "—",
-                "view_count": entry.get("view_count") or 0,
-                "thumbnail": entry.get("thumbnail") or entry.get("thumbnails", [{}])[-1].get("url", ""),
-                "url": f"https://www.youtube.com/watch?v={vid}",
-            })
-            if len(results) >= count:
-                break
-
-        return results
+            return results
+        except Exception as e:
+            logger.error(f"❌ _sync_search xatosi: {e}")
+            return []
 
 
 def _sync_download(url: str, output_path: str) -> dict:
@@ -907,6 +925,11 @@ async def on_startup(bot: Bot) -> None:
     me = await bot.get_me()
     logger.info("═" * 60)
     logger.info(f"🎵 Bot ishga tushdi: @{me.username} (ID: {me.id})")
+    try:
+        import yt_dlp.version
+        logger.info(f"   yt-dlp versiyasi: {yt_dlp.version.__version__}")
+    except ImportError:
+        pass
     logger.info(f"   FFmpeg: {'✅' if HAS_FFMPEG else '❌ TOPILMADI'}")
     logger.info(f"   Max fayl hajmi: {MAX_FILE_SIZE_MB} MB")
     logger.info(f"   Concurrent downloads: {MAX_CONCURRENT_DOWNLOADS}")
